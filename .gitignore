@@ -1,0 +1,33 @@
+# Binaries for programs
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+
+# Test binary, can be ignored
+*_test
+
+# Coverage output profile
+*.out
+
+# Folders
+[Bb]in/
+[Bb]uild/
+[Dd]ist/
+
+# Environment files
+.env
+
+# Go workspace file
+go.work.lock
+
+# IDE-specific files (optional, can be added to a global gitignore)
+.idea/ # For GoLand/IntelliJ
+.vscode/ # For VS Code
+*.sublime-project
+*.sublime-workspace
+
+# Other common ignores
+# Swap files
+.*.swp
