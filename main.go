@@ -1,4 +1,4 @@
-package main
+﻿package main
 
 import (
 	"flag"
@@ -12,8 +12,7 @@ import (
 
 const (
 	defaultInactiveDays = 30
-	minimalAccessLevel  = 5         // GitLab minimal  access level
-	groupID             = 118283766 //  Group ID
+	minimalAccessLevel  = 5 // GitLab minimal access level
 )
 
 func main() {
@@ -23,6 +22,7 @@ func main() {
 		gitlabURL    = flag.String("url", "https://gitlab.com", "GitLab instance URL (e.g., https://gitlab.com)")
 		gitlabToken  = flag.String("token", "", "GitLab personal access token, Owner level permissions")
 		inactiveDays = flag.Int("days", defaultInactiveDays, "Number of days of inactivity before changing to minimal access")
+		groupID      = flag.Int("group-id", 0, "GitLab root group ID to process (required)")
 		dryRun       = flag.Bool("dry-run", true, "Report Changes planned without taking action")
 		verbose      = flag.Bool("verbose", true, "Enable verbose messages")
 	)
@@ -41,6 +41,9 @@ func main() {
 			log.Fatal("GitLab token is required. Use -token flag or set GITLAB_TOKEN environment variable")
 		}
 		*gitlabToken = gitlabTokenFromEnv
+	}
+	if *groupID == 0 {
+		log.Fatal("GitLab group ID is required. Use -group-id flag")
 	}
 	// Create GitLab Client
 	git, err := gitlab.NewClient(*gitlabToken, gitlab.WithBaseURL(*gitlabURL))
@@ -61,7 +64,7 @@ func main() {
 	var skippedCount int
 	var errorCount int
 	// Get all users who are members of this root level project
-	users, err := getAllUsers(git, *verbose)
+	users, err := getAllUsers(git, *groupID, *verbose)
 	if err != nil {
 		log.Fatalf("Failed to get users: %v", err)
 	}
@@ -89,9 +92,16 @@ func main() {
 		lastActivity := lastActivityDate.String()
 		// Check if last activity is before cutoff date
 		if lastActivity < lookBack {
-			err := updateUserToMinimal(git, user.ID, *verbose)
-			if err != nil {
-				log.Printf("\n Error: Unable to move user to Minimal Access for user %s (ID: %d): %v", user.Username, user.ID, err)
+			if *dryRun {
+				log.Printf("\n [DRY-RUN] Would demote user %s (ID: %d) - last active: %s", user.Username, user.ID, lastActivity)
+			} else {
+				err := updateUserToMinimal(git, *groupID, user.ID, *verbose)
+				if err != nil {
+					log.Printf("\n Error: Unable to move user to Minimal Access for user %s (ID: %d): %v", user.Username, user.ID, err)
+					errorCount++
+				} else {
+					updatedCount++
+				}
 			}
 		}
 	}
@@ -107,7 +117,7 @@ func main() {
 }
 
 // getAllUsers creates a slice containing all users who have access to the root project
-func getAllUsers(git *gitlab.Client, verbose bool) ([]*gitlab.GroupMember, error) {
+func getAllUsers(git *gitlab.Client, groupID int, verbose bool) ([]*gitlab.GroupMember, error) {
 	var allUsers []*gitlab.GroupMember
 	page := 1
 	perPage := 100
@@ -147,22 +157,25 @@ func getUserLastActivity(git *gitlab.Client, userID int, verbose bool) (*time.Ti
 	if err != nil {
 		return nil, fmt.Errorf("failed to get user: %w", err)
 	}
-	// If user was created but never signed in, use created_at as last activity
-	if user.LastSignInAt == nil {
-		// User has never signed in
+	// Prefer LastSignInAt if available (requires admin token)
+	if user.LastSignInAt != nil {
 		return user.LastSignInAt, nil
 	}
-	// If no last sign in, try to get from contribution events
+	// Fall back to contribution events (works with group/project tokens)
 	listContributionEventsOptions := &gitlab.ListContributionEventsOptions{}
 	events, _, err := git.Users.ListUserContributionEvents(userID, listContributionEventsOptions)
 	if err == nil && len(events) > 0 {
 		return events[0].CreatedAt, nil
 	}
+	// Last resort: use CreatedAt so the user is not silently skipped
+	if user.CreatedAt != nil {
+		return user.CreatedAt, nil
+	}
 	return nil, fmt.Errorf("no activity information available for user")
 }
 
-// updateUserToMinimal  Removes user access to all subgroups & projects, and updates a user's access level to minimal for the root group
-func updateUserToMinimal(git *gitlab.Client, userID int, verbose bool) error {
+// updateUserToMinimal removes user access to all subgroups & projects, and updates a user's access level to minimal for the root group
+func updateUserToMinimal(git *gitlab.Client, groupID int, userID int, verbose bool) error {
 	// Update user's access level in all projects they're a member of
 	// Note: This requires admin access or appropriate permissions
 	page := 1
